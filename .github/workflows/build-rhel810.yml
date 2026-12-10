@@ -69,7 +69,6 @@ jobs:
 
           ls -lh dist-offline/
           test -s dist-offline/claude-mem-rhel8.10-x86_64.tar.gz
-          test -s dist-offline/claude-mem-rhel8.10-x86_64.tar.gz.sha256
 
       - name: Upload offline package
         uses: actions/upload-artifact@v4
@@ -77,6 +76,5 @@ jobs:
           name: claude-mem-rhel8.10-x86_64
           path: |
             dist-offline/claude-mem-rhel8.10-x86_64.tar.gz
-            dist-offline/claude-mem-rhel8.10-x86_64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 30
