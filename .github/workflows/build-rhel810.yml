@@ -5,38 +5,75 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "claude-mem Git ref (branch/tag)"
+        description: "claude-mem Git branch, tag or commit"
         required: true
         default: "main"
+
+      node_version:
+        description: "Node.js version"
+        required: true
+        default: "22.22.0"
+
+      bun_version:
+        description: "Bun version"
+        required: true
+        default: "1.2.16"
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Build on UBI 8.10 x86_64
     runs-on: ubuntu-24.04
 
     steps:
-      - name: Checkout source
+
+      # --------------------------------------------------
+      # 1. Checkout
+      # --------------------------------------------------
+
+      - name: Checkout claude-mem
         uses: actions/checkout@v4
         with:
-          repository: ${{ github.repository }}
+          repository: thedotmack/claude-mem
           ref: ${{ inputs.ref }}
+          fetch-depth: 1
 
-      - name: Build inside UBI 8
+      # --------------------------------------------------
+      # 2. Build in UBI 8.10
+      # --------------------------------------------------
+
+      - name: Build offline package
         shell: bash
+        env:
+          NODE_VERSION: ${{ inputs.node_version }}
+          BUN_VERSION: ${{ inputs.bun_version }}
+          SOURCE_REF: ${{ inputs.ref }}
+
         run: |
+          set -Eeuo pipefail
+
           docker run --rm \
-            -v "$GITHUB_WORKSPACE:/src" \
+            --platform linux/amd64 \
+            -e NODE_VERSION="$NODE_VERSION" \
+            -e BUN_VERSION="$BUN_VERSION" \
+            -e SOURCE_REF="$SOURCE_REF" \
+            -v "$GITHUB_WORKSPACE:/src:Z" \
             -w /src \
             registry.access.redhat.com/ubi8/ubi:8.10 \
             bash -euxo pipefail -c '
 
+          echo "======================================"
+          echo "RHEL 8.10 offline build"
+          echo "======================================"
+
           # ------------------------------------------------
-          # 1. Install build tools
+          # 3. Install system build dependencies
           # ------------------------------------------------
 
-          yum install -y \
+          dnf install -y \
+            ca-certificates \
             curl \
             tar \
             xz \
@@ -47,17 +84,32 @@ jobs:
             make \
             gcc \
             gcc-c++ \
+            pkgconf \
+            perl \
             which \
-            findutils
+            findutils \
+            diffutils \
+            file \
+            binutils \
+            openssl-devel \
+            zlib-devel
+
+          dnf clean all
 
           # ------------------------------------------------
-          # 2. Install Node.js 22.12.0
+          # 4. Verify build OS
           # ------------------------------------------------
 
-          NODE_VERSION=22.12.0
+          cat /etc/redhat-release
+          uname -m
+          ldd --version
+
+          # ------------------------------------------------
+          # 5. Install Node.js
+          # ------------------------------------------------
 
           curl -fL \
-            https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz \
+            "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
             -o /tmp/node.tar.xz
 
           mkdir -p /opt/node
@@ -72,13 +124,11 @@ jobs:
           npm --version
 
           # ------------------------------------------------
-          # 3. Install Bun 1.2.16
+          # 6. Install Bun
           # ------------------------------------------------
 
-          BUN_VERSION=1.2.16
-
           curl -fL \
-            https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64-baseline.zip \
+            "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64-baseline.zip" \
             -o /tmp/bun.zip
 
           mkdir -p /tmp/bun
@@ -87,8 +137,7 @@ jobs:
 
           mkdir -p /opt/bun/bin
 
-          cp /tmp/bun/bun-linux-x64-baseline/bun \
-             /opt/bun/bin/bun
+          find /tmp/bun -type f -name bun -exec cp {} /opt/bun/bin/bun \;
 
           chmod +x /opt/bun/bin/bun
 
@@ -97,21 +146,109 @@ jobs:
           bun --version
 
           # ------------------------------------------------
-          # 4. Install root build dependencies
+          # 7. Install Rust toolchain
           # ------------------------------------------------
+
+          curl --proto "=https" --tlsv1.2 -sSf \
+            https://sh.rustup.rs \
+            -o /tmp/rustup-init.sh
+
+          sh /tmp/rustup-init.sh \
+            -y \
+            --profile minimal \
+            --default-toolchain stable
+
+          source "$HOME/.cargo/env"
+
+          rustc --version
+          cargo --version
+
+          # ------------------------------------------------
+          # 8. Build tree-sitter-cli from source
+          # ------------------------------------------------
+
+          TREE_SITTER_VERSION=0.26.8
+
+          cargo install \
+            --locked \
+            --version "$TREE_SITTER_VERSION" \
+            tree-sitter-cli
+
+          "$HOME/.cargo/bin/tree-sitter" --version
+
+          # ------------------------------------------------
+          # 9. Create npx compatibility wrapper
+          # ------------------------------------------------
+
+          mkdir -p /tmp/rhel8-build-bin
+
+          cat > /tmp/rhel8-build-bin/npx <<'"'"'NPX_EOF'"'"'
+          #!/usr/bin/env bash
+          set -e
+
+          USE_TREE_SITTER=0
+
+          for arg in "$@"; do
+              case "$arg" in
+                  --package=tree-sitter-cli|--package=tree-sitter-cli@*)
+                      USE_TREE_SITTER=1
+                      ;;
+              esac
+          done
+
+          if [[ "$USE_TREE_SITTER" == "1" ]]; then
+
+              while [[ $# -gt 0 ]]; do
+                  if [[ "$1" == "--" ]]; then
+                      shift
+                      break
+                  fi
+                  shift
+              done
+
+              if [[ "${1:-}" == "tree-sitter" ]]; then
+                  shift
+              fi
+
+              exec "$HOME/.cargo/bin/tree-sitter" "$@"
+          fi
+
+          exec /opt/node/bin/npx "$@"
+          NPX_EOF
+
+          chmod +x /tmp/rhel8-build-bin/npx
+
+          export PATH="/tmp/rhel8-build-bin:$PATH"
+
+          # ------------------------------------------------
+          # 10. Verify tree-sitter
+          # ------------------------------------------------
+
+          which npx
+          which tree-sitter || true
+
+          "$HOME/.cargo/bin/tree-sitter" --version
+
+          ldd "$HOME/.cargo/bin/tree-sitter"
+
+          # ------------------------------------------------
+          # 11. Install root npm dependencies
+          # ------------------------------------------------
+
+          cd /src
 
           npm install \
             --no-audit \
             --no-fund
 
           # ------------------------------------------------
-          # 5. Build claude-mem
+          # 12. Build claude-mem
           # ------------------------------------------------
 
           npm run build
 
           # ------------------------------------------------
-          # 6. Install plugin runtime dependencies
+          # 13. Install plugin dependencies
           # ------------------------------------------------
 
           cd /src/plugin
@@ -120,73 +257,182 @@ jobs:
             --frozen-lockfile \
             --production
 
+          # ------------------------------------------------
+          # 14. Verify plugin runtime dependencies
+          # ------------------------------------------------
+
           test -d node_modules
 
           # ------------------------------------------------
-          # 7. Prepare offline package
+          # 15. Prepare offline package
           # ------------------------------------------------
 
           PKG=/tmp/claude-mem-rhel8.10-x86_64
 
+          rm -rf "$PKG"
+
           mkdir -p "$PKG/claude-mem"
           mkdir -p "$PKG/runtime/node"
           mkdir -p "$PKG/runtime/bun"
+          mkdir -p "$PKG/runtime/tree-sitter"
 
+          # Copy complete repository
           cp -a /src/. "$PKG/claude-mem/"
 
-          # Remove source control and build-only dependencies
+          # Remove Git metadata
           rm -rf "$PKG/claude-mem/.git"
+
+          # Remove root build-only dependencies
           rm -rf "$PKG/claude-mem/node_modules"
 
-          # Keep plugin/node_modules
+          # Keep plugin runtime dependencies
           test -d "$PKG/claude-mem/plugin/node_modules"
 
-          # Bundle Node.js
+          # Copy Node.js
           cp -a /opt/node/. "$PKG/runtime/node/"
 
-          # Bundle Bun
+          # Copy Bun
           cp /opt/bun/bin/bun "$PKG/runtime/bun/bun"
 
+          # Copy tree-sitter
+          cp "$HOME/.cargo/bin/tree-sitter" \
+             "$PKG/runtime/tree-sitter/tree-sitter"
+
           # ------------------------------------------------
-          # 8. Generate build information
+          # 16. Verify bundled binaries
+          # ------------------------------------------------
+
+          chmod +x "$PKG/runtime/bun/bun"
+          chmod +x "$PKG/runtime/tree-sitter/tree-sitter"
+
+          "$PKG/runtime/node/bin/node" --version
+          "$PKG/runtime/bun/bun" --version
+
+          ldd "$PKG/runtime/tree-sitter/tree-sitter"
+
+          # ------------------------------------------------
+          # 17. Create environment setup script
+          # ------------------------------------------------
+
+          cat > "$PKG/env.sh" <<'"'"'ENV_EOF'"'"'
+          #!/usr/bin/env bash
+
+          CLAUDE_MEM_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+          export CLAUDE_MEM_HOME
+
+          export PATH="$CLAUDE_MEM_HOME/runtime/node/bin:$PATH"
+          export PATH="$CLAUDE_MEM_HOME/runtime/bun:$PATH"
+          export PATH="$CLAUDE_MEM_HOME/runtime/tree-sitter:$PATH"
+
+          ENV_EOF
+
+          # ------------------------------------------------
+          # 18. Create offline installation script
+          # ------------------------------------------------
+
+          cat > "$PKG/install-offline.sh" <<'"'"'INSTALL_EOF'"'"'
+          #!/usr/bin/env bash
+          set -Eeuo pipefail
+
+          BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+          source "$BASE_DIR/env.sh"
+
+          echo "======================================"
+          echo "claude-mem offline package"
+          echo "======================================"
+
+          echo "Node: $(node --version)"
+          echo "Bun:  $(bun --version)"
+
+          echo ""
+          echo "Package directory:"
+          echo "$BASE_DIR/claude-mem"
+
+          echo ""
+          echo "Register local marketplace:"
+
+          claude plugin marketplace add \
+            "$BASE_DIR/claude-mem"
+
+          echo ""
+          echo "Install plugin:"
+
+          claude plugin install \
+            claude-mem@thedotmack \
+            --scope user
+
+          echo ""
+          echo "Installation commands completed."
+          INSTALL_EOF
+
+          chmod +x "$PKG/install-offline.sh"
+
+          # ------------------------------------------------
+          # 19. Create README
+          # ------------------------------------------------
+
+          cat > "$PKG/README-OFFLINE.txt" <<'"'"'README_EOF'"'"'
+          claude-mem Offline Package
+          ==========================
+
+          Target:
+            Red Hat Enterprise Linux 8.10
+            x86_64
+            glibc 2.28
+
+          Included:
+            Node.js
+            Bun
+            Tree-sitter CLI
+            claude-mem source and build output
+            Plugin dependencies
+
+          Installation:
+
+            1. Extract this archive.
+            2. Source env.sh.
+            3. Run install-offline.sh.
+
+          Example:
+
+            tar -xzf claude-mem-rhel8.10-x86_64.tar.gz
+
+            cd claude-mem-rhel8.10-x86_64
+
+            source ./env.sh
+
+            ./install-offline.sh
+
+          IMPORTANT:
+
+            Claude Code must already be installed.
+
+            This package does not include the Claude Code
+            executable or Anthropic API credentials.
+
+          README_EOF
+
+          # ------------------------------------------------
+          # 20. Build information
           # ------------------------------------------------
 
           cat > "$PKG/BUILD-INFO.txt" <<EOF
-          Target OS: Red Hat Enterprise Linux 8.10
+          Target OS: RHEL 8.10
           Architecture: x86_64
           glibc: 2.28
           Node.js: $(node --version)
+          npm: $(npm --version)
           Bun: $(bun --version)
-          Source ref: ${GITHUB_REF_NAME:-unknown}
-          Build date: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+          Rust: $(rustc --version)
+          Tree-sitter: $TREE_SITTER_VERSION
+          Source ref: $SOURCE_REF
+          Build time: $(date -u +%Y-%m-%dT%H:%M:%SZ)
           EOF
-
-          cat > "$PKG/INSTALL-OFFLINE.sh" <<EOF
-          #!/usr/bin/env bash
-          set -e
-
-          BASE_DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
-
-          export PATH="\$BASE_DIR/runtime/node/bin:\$BASE_DIR/runtime/bun:\$PATH"
-
-          echo "Node: \$(node --version)"
-          echo "Bun:  \$(bun --version)"
-
-          echo "claude-mem package:"
-          echo "\$BASE_DIR/claude-mem"
-
-          echo ""
-          echo "Add local marketplace using:"
-          echo "claude plugin marketplace add \$BASE_DIR/claude-mem"
-          echo ""
-          echo "Install plugin using:"
-          echo "claude plugin install claude-mem@thedotmack --scope user"
-          EOF
-
-          chmod +x "$PKG/INSTALL-OFFLINE.sh"
 
           # ------------------------------------------------
-          # 9. Package
+          # 21. Package archive
           # ------------------------------------------------
 
           mkdir -p /src/dist-offline
@@ -199,15 +445,25 @@ jobs:
 
           cd /src/dist-offline
 
-          sha256sum claude-mem-rhel8.10-x86_64.tar.gz \
+          sha256sum \
+            claude-mem-rhel8.10-x86_64.tar.gz \
             > SHA256SUMS
 
-          ls -lh *
+          ls -lh
+
           '
+
+      # --------------------------------------------------
+      # 22. Upload artifact
+      # --------------------------------------------------
 
       - name: Upload offline package
         uses: actions/upload-artifact@v4
         with:
           name: claude-mem-rhel8.10-x86_64
-          path: dist-offline/*
+          path: |
+            dist-offline/claude-mem-rhel8.10-x86_64.tar.gz
+            dist-offline/SHA256SUMS
+          if-no-files-found: error
           retention-days: 30
+
