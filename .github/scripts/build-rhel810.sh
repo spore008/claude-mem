@@ -20,6 +20,8 @@ dnf install -y \
     gzip \
     git \
     python3 \
+    python3.11 \
+    python3.11-devel \
     make \
     gcc \
     gcc-c++ \
@@ -39,6 +41,16 @@ dnf install -y \
     llvm-devel
 
 dnf clean all
+
+# Use Python 3.11 for node-gyp
+export PYTHON=/usr/bin/python3.11
+export npm_config_python=/usr/bin/python3.11
+
+# Verify Python version
+"$PYTHON" --version
+
+# Verify node-gyp Python selection
+echo "node-gyp Python: $npm_config_python"
 
 # ------------------------------------------------
 # 2. Check OS
