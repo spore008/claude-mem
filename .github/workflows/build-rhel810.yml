@@ -518,8 +518,6 @@ jobs:
             claude-mem-rhel8.10-x86_64.tar.gz \
             > SHA256SUMS
 
-          ls -lh
-
 
       # --------------------------------------------------
       # 22. Upload artifact
