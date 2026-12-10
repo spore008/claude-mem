@@ -1,0 +1,213 @@
+
+name: Build claude-mem for RHEL 8.10
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "claude-mem Git ref (branch/tag)"
+        required: true
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ inputs.ref }}
+
+      - name: Build inside UBI 8
+        shell: bash
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/src" \
+            -w /src \
+            registry.access.redhat.com/ubi8/ubi:8.10 \
+            bash -euxo pipefail -c '
+
+          # ------------------------------------------------
+          # 1. Install build tools
+          # ------------------------------------------------
+
+          yum install -y \
+            curl \
+            tar \
+            xz \
+            unzip \
+            gzip \
+            git \
+            python3 \
+            make \
+            gcc \
+            gcc-c++ \
+            which \
+            findutils
+
+          # ------------------------------------------------
+          # 2. Install Node.js 22.12.0
+          # ------------------------------------------------
+
+          NODE_VERSION=22.12.0
+
+          curl -fL \
+            https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz \
+            -o /tmp/node.tar.xz
+
+          mkdir -p /opt/node
+
+          tar -xJf /tmp/node.tar.xz \
+            --strip-components=1 \
+            -C /opt/node
+
+          export PATH=/opt/node/bin:$PATH
+
+          node --version
+          npm --version
+
+          # ------------------------------------------------
+          # 3. Install Bun 1.2.16
+          # ------------------------------------------------
+
+          BUN_VERSION=1.2.16
+
+          curl -fL \
+            https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64-baseline.zip \
+            -o /tmp/bun.zip
+
+          mkdir -p /tmp/bun
+
+          unzip -q /tmp/bun.zip -d /tmp/bun
+
+          mkdir -p /opt/bun/bin
+
+          cp /tmp/bun/bun-linux-x64-baseline/bun \
+             /opt/bun/bin/bun
+
+          chmod +x /opt/bun/bin/bun
+
+          export PATH=/opt/bun/bin:$PATH
+
+          bun --version
+
+          # ------------------------------------------------
+          # 4. Install root build dependencies
+          # ------------------------------------------------
+
+          npm install \
+            --no-audit \
+            --no-fund
+
+          # ------------------------------------------------
+          # 5. Build claude-mem
+          # ------------------------------------------------
+
+          npm run build
+
+          # ------------------------------------------------
+          # 6. Install plugin runtime dependencies
+          # ------------------------------------------------
+
+          cd /src/plugin
+
+          bun install \
+            --frozen-lockfile \
+            --production
+
+          test -d node_modules
+
+          # ------------------------------------------------
+          # 7. Prepare offline package
+          # ------------------------------------------------
+
+          PKG=/tmp/claude-mem-rhel8.10-x86_64
+
+          mkdir -p "$PKG/claude-mem"
+          mkdir -p "$PKG/runtime/node"
+          mkdir -p "$PKG/runtime/bun"
+
+          cp -a /src/. "$PKG/claude-mem/"
+
+          # Remove source control and build-only dependencies
+          rm -rf "$PKG/claude-mem/.git"
+          rm -rf "$PKG/claude-mem/node_modules"
+
+          # Keep plugin/node_modules
+          test -d "$PKG/claude-mem/plugin/node_modules"
+
+          # Bundle Node.js
+          cp -a /opt/node/. "$PKG/runtime/node/"
+
+          # Bundle Bun
+          cp /opt/bun/bin/bun "$PKG/runtime/bun/bun"
+
+          # ------------------------------------------------
+          # 8. Generate build information
+          # ------------------------------------------------
+
+          cat > "$PKG/BUILD-INFO.txt" <<EOF
+          Target OS: Red Hat Enterprise Linux 8.10
+          Architecture: x86_64
+          glibc: 2.28
+          Node.js: $(node --version)
+          Bun: $(bun --version)
+          Source ref: ${GITHUB_REF_NAME:-unknown}
+          Build date: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+          EOF
+
+          cat > "$PKG/INSTALL-OFFLINE.sh" <<EOF
+          #!/usr/bin/env bash
+          set -e
+
+          BASE_DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+
+          export PATH="\$BASE_DIR/runtime/node/bin:\$BASE_DIR/runtime/bun:\$PATH"
+
+          echo "Node: \$(node --version)"
+          echo "Bun:  \$(bun --version)"
+
+          echo "claude-mem package:"
+          echo "\$BASE_DIR/claude-mem"
+
+          echo ""
+          echo "Add local marketplace using:"
+          echo "claude plugin marketplace add \$BASE_DIR/claude-mem"
+          echo ""
+          echo "Install plugin using:"
+          echo "claude plugin install claude-mem@thedotmack --scope user"
+          EOF
+
+          chmod +x "$PKG/INSTALL-OFFLINE.sh"
+
+          # ------------------------------------------------
+          # 9. Package
+          # ------------------------------------------------
+
+          mkdir -p /src/dist-offline
+
+          cd /tmp
+
+          tar -czf \
+            /src/dist-offline/claude-mem-rhel8.10-x86_64.tar.gz \
+            claude-mem-rhel8.10-x86_64
+
+          cd /src/dist-offline
+
+          sha256sum claude-mem-rhel8.10-x86_64.tar.gz \
+            > SHA256SUMS
+
+          ls -lh *
+          '
+
+      - name: Upload offline package
+        uses: actions/upload-artifact@v4
+        with:
+          name: claude-mem-rhel8.10-x86_64
+          path: dist-offline/*
+          retention-days: 30
