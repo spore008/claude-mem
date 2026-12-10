@@ -72,98 +72,98 @@ jobs:
           # 3. Install system build dependencies
           # ------------------------------------------------
 
-          dnf install -y \
-              ca-certificates \
-              curl \
-              tar \
-              xz \
-              unzip \
-              gzip \
-              git \
-              python3 \
-              make \
-              gcc \
-              gcc-c++ \
-              pkgconf \
-              perl \
-              which \
-              findutils \
-              diffutils \
-              file \
-              binutils \
-              openssl-devel \
-              zlib-devel \
-              clang \
-              clang-devel \
-              clang-libs \
-              llvm \
-              llvm-devel
-          
-          dnf clean all
-          
-          # ------------------------------------------------
-          # Locate libclang
-          # ------------------------------------------------
-          
-          echo "Searching libclang..."
-          
-          find /usr/lib64 /usr/lib \
-              -name 'libclang.so*' \
-              -print 2>/dev/null
-          
-          LIBCLANG_SO=$(find /usr/lib64 /usr/lib \
-              -name 'libclang.so' \
-              -type f -o -name 'libclang.so' -type l \
-              2>/dev/null | head -n 1)
-          
-          if [[ -z "$LIBCLANG_SO" ]]; then
-              echo "ERROR: libclang.so not found"
-              rpm -qa | grep -E 'clang|llvm' || true
-              exit 1
-          fi
-          
-          export LIBCLANG_PATH="$(dirname "$LIBCLANG_SO")"
-          
-          echo "LIBCLANG_PATH=$LIBCLANG_PATH"
-          
-          # Verify library
-          test -e "$LIBCLANG_PATH/libclang.so"
-          
-          ldd "$LIBCLANG_PATH/libclang.so"
-          
-          # ------------------------------------------------
-          # Install Rust
-          # ------------------------------------------------
-          
-          curl --proto '=https' --tlsv1.2 -sSf \
-              https://sh.rustup.rs \
-              -o /tmp/rustup-init.sh
-          
-          sh /tmp/rustup-init.sh \
-              -y \
-              --profile minimal \
-              --default-toolchain stable
-          
-          source "$HOME/.cargo/env"
-          
-          rustc --version
-          cargo --version
-          
-          # ------------------------------------------------
-          # Build tree-sitter-cli
-          # ------------------------------------------------
-          
-          export LIBCLANG_PATH
-          
-          cargo install \
-              --locked \
-              --version 0.26.8 \
-              tree-sitter-cli
-          
-          "$HOME/.cargo/bin/tree-sitter" --version
+dnf install -y \
+    ca-certificates \
+    curl \
+    tar \
+    xz \
+    unzip \
+    gzip \
+    git \
+    python3 \
+    make \
+    gcc \
+    gcc-c++ \
+    pkgconf \
+    perl \
+    which \
+    findutils \
+    diffutils \
+    file \
+    binutils \
+    openssl-devel \
+    zlib-devel \
+    clang \
+    clang-devel \
+    clang-libs \
+    llvm \
+    llvm-devel
+
+dnf clean all
+
+# ------------------------------------------------
+# Locate libclang
+# ------------------------------------------------
+
+echo "Searching libclang..."
+
+find /usr/lib64 /usr/lib \
+    -name 'libclang.so*' \
+    -print 2>/dev/null
+
+LIBCLANG_SO=$(find /usr/lib64 /usr/lib \
+    -name 'libclang.so' \
+    -type f -o -name 'libclang.so' -type l \
+    2>/dev/null | head -n 1)
+
+if [[ -z "$LIBCLANG_SO" ]]; then
+    echo "ERROR: libclang.so not found"
+    rpm -qa | grep -E 'clang|llvm' || true
+    exit 1
+fi
+
+export LIBCLANG_PATH="$(dirname "$LIBCLANG_SO")"
+
+echo "LIBCLANG_PATH=$LIBCLANG_PATH"
+
+# Verify library
+test -e "$LIBCLANG_PATH/libclang.so"
+
+ldd "$LIBCLANG_PATH/libclang.so"
+
+# ------------------------------------------------
+# Install Rust
+# ------------------------------------------------
+
+curl --proto '=https' --tlsv1.2 -sSf \
+    https://sh.rustup.rs \
+    -o /tmp/rustup-init.sh
+
+sh /tmp/rustup-init.sh \
+    -y \
+    --profile minimal \
+    --default-toolchain stable
+
+source "$HOME/.cargo/env"
+
+rustc --version
+cargo --version
+
+# ------------------------------------------------
+# Build tree-sitter-cli
+# ------------------------------------------------
+
+export LIBCLANG_PATH
+
+cargo install \
+    --locked \
+    --version 0.26.8 \
+    tree-sitter-cli
+
+"$HOME/.cargo/bin/tree-sitter" --version
 
 
- 
+
 
           # ------------------------------------------------
           # 4. Verify build OS
