@@ -1,4 +1,3 @@
-
       - name: Build offline package
         shell: bash
         env:
