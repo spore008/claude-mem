@@ -1,11 +1,51 @@
+
+name: Build Claude Mem for RHEL 8.10
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Claude-mem Git reference (branch, tag or commit)"
+        required: true
+        default: "main"
+        type: string
+
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/build-rhel810.yml"
+      - ".github/scripts/build-rhel810.sh"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build offline package
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Verify build script
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          test -f .github/scripts/build-rhel810.sh
+          bash -n .github/scripts/build-rhel810.sh
+
       - name: Build offline package
         shell: bash
         env:
           NODE_VERSION: "22.22.0"
           BUN_VERSION: "1.2.16"
           TREE_SITTER_VERSION: "0.26.8"
-          SOURCE_REF: ${{ inputs.ref }}
-
+          SOURCE_REF: ${{ inputs.ref || github.ref }}
         run: |
           set -Eeuo pipefail
 
@@ -17,7 +57,26 @@
             -e BUN_VERSION \
             -e TREE_SITTER_VERSION \
             -e SOURCE_REF \
-            -v "$GITHUB_WORKSPACE:/src:Z" \
+            -v "$GITHUB_WORKSPACE:/src" \
             -w /src \
             registry.access.redhat.com/ubi8/ubi:8.10 \
             bash /src/.github/scripts/build-rhel810.sh
+
+      - name: Verify package
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          ls -lh dist-offline/
+          test -s dist-offline/claude-mem-rhel8.10-x86_64.tar.gz
+          test -s dist-offline/claude-mem-rhel8.10-x86_64.tar.gz.sha256
+
+      - name: Upload offline package
+        uses: actions/upload-artifact@v4
+        with:
+          name: claude-mem-rhel8.10-x86_64
+          path: |
+            dist-offline/claude-mem-rhel8.10-x86_64.tar.gz
+            dist-offline/claude-mem-rhel8.10-x86_64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30
